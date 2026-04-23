@@ -1,11 +1,12 @@
 import json
 import requests 
-from lxml import html
 from request_data import getPageData
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from db import insert_into_db, create_table
+from concurrent.futures import ThreadPoolExecutor
 
 
+# Base API to fetch car listing pages
 BaseUrl="https://v3-111-2.gsl.feature-app.io/bff/car/search"
 
 headers = {
@@ -22,7 +23,7 @@ headers = {
     'sec-fetch-site': 'cross-site',
     'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
 }
-
+# Initial params to get pagination info
 params = {
     't_manuf': 'BQ',
     't_reserved': 'false',
@@ -38,6 +39,7 @@ params = {
     'dataVersion': '640B4505742CCF6F343556C288EFEC22',
 }
 
+# First request to get total number of pages
 response = requests.get(BaseUrl, params=params, headers=headers)
 page_data  = json.loads(response.text)
 last_index  = page_data.get('meta').get('pageMax')
@@ -60,7 +62,7 @@ def fetch_page(page):
         ]
     return []
 
-
+# Collect all car keys using multithreading
 carKeyList = []
 max_pages = last_index   # set a reasonable limit (avoid infinite loop)
 counter=0
@@ -75,7 +77,7 @@ with ThreadPoolExecutor(max_workers=10) as executor:
             carKeyList.extend(result)
 
 
-create_table()
+create_table() # ensure DB table exists
 
 
 headers = {
@@ -103,15 +105,12 @@ params = {
     'dataVersion': '640B4505742CCF6F343556C288EFEC22',
 }
 
+# API for individual car details
 PageDetailsUrl = "https://v3-111-2.gsl.feature-app.io/bff/car/get"
-
 c = 0
-
-
 def car_data(key):
     global c
 
-    # ✅ thread-safe params
     local_params = params.copy()
     local_params['key'] = key
 
@@ -119,17 +118,16 @@ def car_data(key):
 
     if not response:
         return
-
     all_data = response.json()
-
     c += 1
     print(c)
 
-    # ✅ safe extraction
+    # Basic info
     car_type = all_data.get('carTypeLabel')
     car_name = all_data.get('title')
     sub_title = (all_data.get('subtitle') or {}).get('value')
 
+    # Dealer info
     dealer_data = all_data.get('dealer') or {}
     deler = {
         'name': (dealer_data.get('name') or {}).get('value'),
@@ -141,23 +139,25 @@ def car_data(key):
         )
     }
 
+    # Engine info
     motor = all_data.get('motor') or {}
     fule = (motor.get('fuel') or {}).get('value')
     capacity = (motor.get('capacity') or {}).get('value')
-
     power_kw = (
         (motor.get('powerKw') or {}).get('value', '') +
         (motor.get('powerKw') or {}).get('unit', '')
     )
-
     color = ((all_data.get('color') or {}).get('out') or {}).get('value')
-
+    
+    # Images list
     images = [i.get('href') for i in all_data.get('images', []) if i.get('href')]
 
+     # Price info
     price_data = all_data.get('parsedPrice') or {}
     price = price_data.get('value')
     price_unit = price_data.get('unit')
 
+     # Vehicle metadata
     vehicle_data = {
         'engine': f"{fule}|{power_kw}" if fule or power_kw else None,
         'model_year': (all_data.get('modelyear') or {}).get('value'),
@@ -166,13 +166,13 @@ def car_data(key):
         'noise_level': all_data.get('noiseLevel')
     }
 
+    # Equipment details (nested structure)
     equipment_tabs = [{
         e.get('headline'): {
             i.get('headline'): ",".join(v.get('text') for v in i.get('values', []))
             for i in e.get('items', [])
         }
     } for e in all_data.get('equipmentTabs', []) if e.get('items')]
-
     finance = (all_data.get('hypermediaFinancing') or {}).get('default') or {}
 
     data = {
@@ -190,14 +190,11 @@ def car_data(key):
         'equipment': equipment_tabs,
         'finance': finance
     }
-
     return data
 
-from concurrent.futures import ThreadPoolExecutor
-
+# Fetch all car details in parallel
 with ThreadPoolExecutor(max_workers=10) as executor:
     result = executor.map(car_data, carKeyList)
-
     for r in result:
         if not r:
             continue
